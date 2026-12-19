@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import AuthGuard from "@/components/AuthGuard";
 import { Task } from "@/lib/types";
+import { useList } from "@/lib/use-list";
 import {
   Plus,
   CheckSquare,
@@ -14,32 +15,20 @@ import {
 import { format } from "date-fns";
 
 export default function TasksPage() {
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    items: tasks,
+    setItems: setTasks,
+    loading,
+    error,
+    setError,
+    reload: fetchTasks,
+  } = useList<Task>("/api/tasks", "Failed to load tasks");
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [newTaskDueDate, setNewTaskDueDate] = useState("");
 
-  const fetchTasks = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/tasks");
-      if (!res.ok) throw new Error("Failed to load tasks");
-      const data = await res.json();
-      setTasks(Array.isArray(data) ? data : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
-    }
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    fetchTasks();
-  }, []);
-
   const createTask = async () => {
     if (!newTaskTitle.trim()) return;
+    setError(null);
     try {
       const res = await fetch("/api/tasks", {
         method: "POST",

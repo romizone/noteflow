@@ -158,26 +158,30 @@ export default function Sidebar() {
 
         {/* Notebooks Section */}
         <div className="mt-4">
-          <button
-            onClick={() => setNotebooksOpen(!notebooksOpen)}
-            className="flex items-center gap-2 w-full px-3 py-1.5 text-xs font-semibold text-gray-500 uppercase tracking-wider hover:text-gray-700"
-          >
-            {notebooksOpen ? (
-              <ChevronDown className="w-3 h-3" />
-            ) : (
-              <ChevronRight className="w-3 h-3" />
-            )}
-            Notebooks
+          {/* Two sibling buttons: a <button> may not contain another one */}
+          <div className="flex items-center w-full px-3 py-1.5">
             <button
-              onClick={(e) => {
-                e.stopPropagation();
+              onClick={() => setNotebooksOpen(!notebooksOpen)}
+              className="flex items-center gap-2 flex-1 text-xs font-semibold text-gray-500 uppercase tracking-wider hover:text-gray-700"
+            >
+              {notebooksOpen ? (
+                <ChevronDown className="w-3 h-3" />
+              ) : (
+                <ChevronRight className="w-3 h-3" />
+              )}
+              Notebooks
+            </button>
+            <button
+              onClick={() => {
                 router.push("/notebooks");
+                setMobileOpen(false);
               }}
-              className="ml-auto text-gray-400 hover:text-gray-600"
+              title="Manage notebooks"
+              className="text-gray-400 hover:text-gray-600"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
-          </button>
+          </div>
 
           {notebooksOpen && (
             <div className="ml-1">

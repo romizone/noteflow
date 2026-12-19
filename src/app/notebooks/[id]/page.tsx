@@ -5,7 +5,8 @@ import { useParams } from "next/navigation";
 import AuthGuard from "@/components/AuthGuard";
 import NoteCard from "@/components/NoteCard";
 import { Note, Notebook } from "@/lib/types";
-import { BookOpen, Plus } from "lucide-react";
+import { fetchList } from "@/lib/fetch-list";
+import { BookOpen, Plus, AlertCircle } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 export default function NotebookPage() {
@@ -14,35 +15,45 @@ export default function NotebookPage() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [notebook, setNotebook] = useState<Notebook | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchData = async () => {
-      setLoading(true);
-      const [notesRes, notebooksRes] = await Promise.all([
-        fetch(`/api/notes?notebookId=${params.id}`),
-        fetch("/api/notebooks"),
-      ]);
-      const [notesData, notebooksData] = await Promise.all([
-        notesRes.json(),
-        notebooksRes.json(),
-      ]);
-      setNotes(notesData);
-      setNotebook(
-        notebooksData.find((nb: Notebook) => nb.id === params.id) || null
-      );
-      setLoading(false);
+      try {
+        const [notesData, notebooksData] = await Promise.all([
+          fetchList<Note>(`/api/notes?notebookId=${params.id}`),
+          fetchList<Notebook>("/api/notebooks"),
+        ]);
+        if (cancelled) return;
+        setNotes(notesData);
+        setNotebook(notebooksData.find((nb) => nb.id === params.id) || null);
+        setError(null);
+      } catch {
+        if (!cancelled) setError("Failed to load this notebook");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     };
     fetchData();
+    return () => {
+      cancelled = true;
+    };
   }, [params.id]);
 
   const createNote = async () => {
-    const res = await fetch("/api/notes", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ notebookId: params.id }),
-    });
-    const note = await res.json();
-    router.push(`/notes/${note.id}`);
+    try {
+      const res = await fetch("/api/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notebookId: params.id }),
+      });
+      if (!res.ok) throw new Error();
+      const note = await res.json();
+      router.push(`/notes/${note.id}`);
+    } catch {
+      setError("Failed to create note");
+    }
   };
 
   return (
@@ -80,6 +91,13 @@ export default function NotebookPage() {
             </button>
           </div>
 
+          {error && (
+            <div className="flex items-center gap-2 p-4 mb-6 bg-red-50 text-red-700 rounded-xl border border-red-200">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span className="text-sm">{error}</span>
+            </div>
+          )}
+
           {loading ? (
             <div className="flex items-center justify-center py-20">
               <div className="w-6 h-6 border-2 border-green-500 border-t-transparent rounded-full animate-spin" />
@@ -98,6 +116,7 @@ export default function NotebookPage() {
                   key={note.id}
                   note={note}
                   onDelete={(id) => setNotes((prev) => prev.filter((n) => n.id !== id))}
+                  onUpdate={(updated) => setNotes((prev) => prev.map((n) => n.id === updated.id ? updated : n))}
                 />
               ))}
             </div>

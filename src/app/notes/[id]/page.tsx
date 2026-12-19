@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, usePathname, useRouter } from "next/navigation";
 import AuthGuard from "@/components/AuthGuard";
 import NoteEditor from "@/components/NoteEditor";
 import TagManager from "@/components/TagManager";
@@ -23,11 +23,32 @@ import {
   ClipboardPaste,
 } from "lucide-react";
 
+// Browsers reject keepalive requests with bodies above ~64KB
+const KEEPALIVE_MAX_BODY = 60_000;
+
 interface NoteWithTags extends Note {
   tagIds?: string[];
 }
 
+// After a new note is first saved, the URL is swapped to /notes/<id> without
+// a real navigation, so Next.js still considers this the "/notes/new" page.
+// Opening "/notes/new" again would then reuse this component, and typing would
+// overwrite the note just created. Remount the editor whenever the path goes
+// back to "/notes/new" so every new note starts from a blank state.
 export default function NoteEditorPage() {
+  const pathname = usePathname();
+  const [prevPathname, setPrevPathname] = useState(pathname);
+  const [editorKey, setEditorKey] = useState(0);
+
+  if (pathname !== prevPathname) {
+    setPrevPathname(pathname);
+    if (pathname === "/notes/new") setEditorKey((k) => k + 1);
+  }
+
+  return <NoteEditorSession key={editorKey} />;
+}
+
+function NoteEditorSession() {
   const params = useParams();
   const router = useRouter();
   const isNew = params.id === "new";
@@ -52,22 +73,17 @@ export default function NoteEditorPage() {
   const notebookRef = useRef(selectedNotebookId);
   const tagIdsRef = useRef(selectedTagIds);
   const debounceRef = useRef<NodeJS.Timeout>(undefined);
-  const isNewRef = useRef(isNew);
   const savingRef = useRef(false);
+  // True while there are edits that have not reached the server yet
+  const dirtyRef = useRef(false);
+  // True when a save was requested while another one was still in flight
+  const saveQueuedRef = useRef(false);
 
   // Keep refs in sync
   useEffect(() => { noteRef.current = note; }, [note]);
   useEffect(() => { titleRef.current = title; }, [title]);
   useEffect(() => { notebookRef.current = selectedNotebookId; }, [selectedNotebookId]);
   useEffect(() => { tagIdsRef.current = selectedTagIds; }, [selectedTagIds]);
-  useEffect(() => { isNewRef.current = isNew; }, [isNew]);
-
-  // Cleanup debounce on unmount
-  useEffect(() => {
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, []);
 
   // Load data
   useEffect(() => {
@@ -110,10 +126,22 @@ export default function NoteEditorPage() {
   }, [params.id, isNew]);
 
   // Core save function using refs to avoid stale closures
-  const performSave = useCallback(async () => {
-    if (savingRef.current) return;
-    const ref = latestContentRef.current;
-    if (!ref) return;
+  const performSave = useCallback(async (keepalive = false) => {
+    // A save is already running: remember to run once more when it finishes,
+    // so edits made in the meantime are not dropped.
+    if (savingRef.current) {
+      saveQueuedRef.current = true;
+      return;
+    }
+
+    // Nothing typed yet on a brand-new note: don't create an empty one.
+    if (
+      !noteRef.current &&
+      !latestContentRef.current &&
+      !titleRef.current.trim()
+    ) {
+      return;
+    }
 
     savingRef.current = true;
     setSaving(true);
@@ -121,48 +149,98 @@ export default function NoteEditorPage() {
     setError(null);
 
     try {
-      if (isNewRef.current || !noteRef.current) {
+      do {
+        saveQueuedRef.current = false;
+        dirtyRef.current = false;
+
+        const ref = latestContentRef.current ?? { html: "", text: "" };
+        const payload = {
+          title: titleRef.current || "Untitled",
+          content: ref.html,
+          plainText: ref.text,
+          notebookId: notebookRef.current || null,
+          tagIds: tagIdsRef.current,
+        };
+        const existing = noteRef.current;
+        const body = JSON.stringify(
+          existing ? { id: existing.id, ...payload } : payload
+        );
+
         const res = await fetch("/api/notes", {
-          method: "POST",
+          method: existing ? "PATCH" : "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            title: titleRef.current || "Untitled",
-            content: ref.html,
-            plainText: ref.text,
-            notebookId: notebookRef.current || null,
-            tagIds: tagIdsRef.current,
-          }),
+          body,
+          // keepalive lets the request finish while the tab is closing, but
+          // browsers only allow it for small bodies.
+          keepalive: keepalive && body.length < KEEPALIVE_MAX_BODY,
         });
-        if (!res.ok) throw new Error("Failed to create note");
-        const newNote = await res.json();
-        setNote(newNote);
-        isNewRef.current = false;
-        window.history.replaceState(null, "", `/notes/${newNote.id}`);
-      } else {
-        const res = await fetch("/api/notes", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            id: noteRef.current.id,
-            title: titleRef.current || "Untitled",
-            content: ref.html,
-            plainText: ref.text,
-            notebookId: notebookRef.current || null,
-            tagIds: tagIdsRef.current,
-          }),
-        });
-        if (!res.ok) throw new Error("Failed to save note");
-      }
+        if (!res.ok) {
+          throw new Error(
+            existing ? "Failed to save note" : "Failed to create note"
+          );
+        }
+
+        if (!existing) {
+          const newNote = await res.json();
+          // Set the ref right away so a queued save updates this note
+          // instead of creating a second one.
+          noteRef.current = newNote;
+          setNote(newNote);
+          window.history.replaceState(null, "", `/notes/${newNote.id}`);
+        }
+      } while (saveQueuedRef.current);
+
       setSaved(true);
       // Reset saved indicator after 2s
       setTimeout(() => setSaved(false), 2000);
     } catch (err) {
+      dirtyRef.current = true;
       setError(err instanceof Error ? err.message : "Failed to save");
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
   }, []);
+
+  // Save right now if anything is unsaved (skips the debounce wait).
+  const flushSave = useCallback(
+    (keepalive = false) => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      if (dirtyRef.current) performSave(keepalive);
+    },
+    [performSave]
+  );
+
+  const scheduleSave = useCallback(() => {
+    dirtyRef.current = true;
+    setSaved(false);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      performSave();
+    }, 1500);
+  }, [performSave]);
+
+  // Don't lose the last edits: save when leaving the page (in-app navigation),
+  // when the tab is hidden or closed, and warn if a close would lose changes.
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") flushSave(true);
+    };
+    const handlePageHide = () => flushSave(true);
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirtyRef.current || savingRef.current) e.preventDefault();
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+      flushSave();
+    };
+  }, [flushSave]);
 
   // Keyboard shortcut: Ctrl+S / Cmd+S to save
   useEffect(() => {
@@ -181,14 +259,9 @@ export default function NoteEditorPage() {
   const handleEditorChange = useCallback(
     (html: string, text: string) => {
       latestContentRef.current = { html, text };
-      setSaved(false);
-
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => {
-        performSave();
-      }, 1500);
+      scheduleSave();
     },
-    [performSave]
+    [scheduleSave]
   );
 
   // Manual save
@@ -197,16 +270,16 @@ export default function NoteEditorPage() {
     performSave();
   }, [performSave]);
 
-  // Title blur → save title
-  const handleTitleBlur = () => {
-    if (noteRef.current && title !== noteRef.current.title) {
-      fetch("/api/notes", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: noteRef.current.id, title: title || "Untitled" }),
-      }).catch(() => {});
-    }
+  // Title edits go through the same save path as the content, so a note
+  // that only has a title is saved too.
+  const handleTitleChange = (value: string) => {
+    setTitle(value);
+    titleRef.current = value;
+    scheduleSave();
   };
+
+  // Title blur → save immediately instead of waiting for the debounce
+  const handleTitleBlur = () => flushSave();
 
   const toggleFavorite = async () => {
     if (!note) return;
@@ -302,7 +375,7 @@ export default function NoteEditorPage() {
       ed.state.selection.to,
       "\n"
     );
-    navigator.clipboard.writeText(text);
+    navigator.clipboard.writeText(text).catch(() => {});
   }, []);
 
   const handleCut = useCallback(() => {
@@ -315,7 +388,7 @@ export default function NoteEditorPage() {
       ed.state.selection.to,
       "\n"
     );
-    navigator.clipboard.writeText(text);
+    navigator.clipboard.writeText(text).catch(() => {});
     ed.chain().focus().deleteSelection().run();
   }, []);
 
@@ -325,7 +398,10 @@ export default function NoteEditorPage() {
     try {
       const text = await navigator.clipboard.readText();
       if (text) {
-        ed.chain().focus().insertContent(text).run();
+        // Paste as plain text. insertContent() would parse the string as
+        // HTML, dropping anything that looks like a tag and merging lines.
+        ed.commands.focus();
+        ed.view.pasteText(text);
       }
     } catch {
       // Clipboard permission denied — ignore
@@ -498,7 +574,7 @@ export default function NoteEditorPage() {
           <input
             type="text"
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => handleTitleChange(e.target.value)}
             onBlur={handleTitleBlur}
             placeholder="Untitled"
             className="w-full text-2xl font-bold text-gray-900 placeholder-gray-300 focus:outline-none"

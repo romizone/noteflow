@@ -5,28 +5,23 @@ import { useRouter } from "next/navigation";
 import AuthGuard from "@/components/AuthGuard";
 import CreateNotebookModal from "@/components/CreateNotebookModal";
 import { Notebook } from "@/lib/types";
-import { Plus, BookOpen, Trash2, Pencil } from "lucide-react";
+import { useList } from "@/lib/use-list";
+import { Plus, BookOpen, Trash2, Pencil, AlertCircle } from "lucide-react";
 
 export default function NotebooksPage() {
-  const [notebooks, setNotebooks] = useState<Notebook[]>([]);
-  const [loading, setLoading] = useState(true);
+  const {
+    items: notebooks,
+    loading,
+    error,
+    setError,
+    reload: fetchNotebooks,
+  } = useList<Notebook>("/api/notebooks", "Failed to load notebooks");
   const [showCreate, setShowCreate] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
-
-  const fetchNotebooks = async () => {
-    setLoading(true);
-    const res = await fetch("/api/notebooks");
-    setNotebooks(await res.json());
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    fetchNotebooks();
-  }, []);
 
   const startEdit = (nb: Notebook) => {
     setEditingId(nb.id);
@@ -35,18 +30,32 @@ export default function NotebooksPage() {
 
   const saveEdit = async () => {
     if (!editingId || !editName.trim()) return;
-    await fetch("/api/notebooks", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: editingId, name: editName.trim() }),
-    });
+    const id = editingId;
+    // Clear first: Enter and the blur it causes would otherwise save twice.
     setEditingId(null);
+    setError(null);
+    try {
+      const res = await fetch("/api/notebooks", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, name: editName.trim() }),
+      });
+      if (!res.ok) throw new Error();
+    } catch {
+      setError("Failed to rename notebook");
+    }
     fetchNotebooks();
   };
 
   const deleteNotebook = async (id: string) => {
     if (!confirm("Delete this notebook? Notes inside will be kept.")) return;
-    await fetch(`/api/notebooks?id=${id}`, { method: "DELETE" });
+    setError(null);
+    try {
+      const res = await fetch(`/api/notebooks?id=${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error();
+    } catch {
+      setError("Failed to delete notebook");
+    }
     fetchNotebooks();
   };
 
@@ -93,6 +102,13 @@ export default function NotebooksPage() {
               New Notebook
             </button>
           </div>
+
+          {error && (
+            <div className="flex items-center gap-2 p-4 mb-6 bg-red-50 text-red-700 rounded-xl border border-red-200">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span className="text-sm">{error}</span>
+            </div>
+          )}
 
           {loading ? (
             <div className="flex items-center justify-center py-20">

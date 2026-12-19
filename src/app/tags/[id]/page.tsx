@@ -5,30 +5,38 @@ import { useParams } from "next/navigation";
 import AuthGuard from "@/components/AuthGuard";
 import NoteCard from "@/components/NoteCard";
 import { Note, Tag } from "@/lib/types";
-import { Tag as TagIcon } from "lucide-react";
+import { fetchList } from "@/lib/fetch-list";
+import { Tag as TagIcon, AlertCircle } from "lucide-react";
 
 export default function TagNotesPage() {
   const params = useParams();
   const [notes, setNotes] = useState<Note[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchData = async () => {
-      setLoading(true);
-      const [notesRes, tagsRes] = await Promise.all([
-        fetch(`/api/notes?tagId=${params.id}`),
-        fetch("/api/tags"),
-      ]);
-      const [notesData, tagsData] = await Promise.all([
-        notesRes.json(),
-        tagsRes.json(),
-      ]);
-      setNotes(notesData);
-      setTags(tagsData);
-      setLoading(false);
+      try {
+        const [notesData, tagsData] = await Promise.all([
+          fetchList<Note>(`/api/notes?tagId=${params.id}`),
+          fetchList<Tag>("/api/tags"),
+        ]);
+        if (cancelled) return;
+        setNotes(notesData);
+        setTags(tagsData);
+        setError(null);
+      } catch {
+        if (!cancelled) setError("Failed to load this tag");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     };
     fetchData();
+    return () => {
+      cancelled = true;
+    };
   }, [params.id]);
 
   const tagName =
@@ -46,6 +54,13 @@ export default function TagNotesPage() {
             </span>
           </div>
 
+          {error && (
+            <div className="flex items-center gap-2 p-4 mb-6 bg-red-50 text-red-700 rounded-xl border border-red-200">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span className="text-sm">{error}</span>
+            </div>
+          )}
+
           {loading ? (
             <div className="flex items-center justify-center py-20">
               <div className="w-6 h-6 border-2 border-green-500 border-t-transparent rounded-full animate-spin" />
@@ -61,6 +76,7 @@ export default function TagNotesPage() {
                   key={note.id}
                   note={note}
                   onDelete={(id) => setNotes((prev) => prev.filter((n) => n.id !== id))}
+                  onUpdate={(updated) => setNotes((prev) => prev.map((n) => n.id === updated.id ? updated : n))}
                 />
               ))}
             </div>

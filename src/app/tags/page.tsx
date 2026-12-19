@@ -1,43 +1,53 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import AuthGuard from "@/components/AuthGuard";
 import { Tag as TagType } from "@/lib/types";
-import { Tag, Trash2, Plus } from "lucide-react";
+import { useList } from "@/lib/use-list";
+import { Tag, Trash2, Plus, AlertCircle } from "lucide-react";
 
 export default function TagsPage() {
-  const [tags, setTags] = useState<TagType[]>([]);
-  const [loading, setLoading] = useState(true);
+  const {
+    items: tags,
+    loading,
+    error,
+    setError,
+    reload: fetchTags,
+  } = useList<TagType>("/api/tags", "Failed to load tags");
   const [newTagName, setNewTagName] = useState("");
   const router = useRouter();
 
-  const fetchTags = async () => {
-    setLoading(true);
-    const res = await fetch("/api/tags");
-    setTags(await res.json());
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    fetchTags();
-  }, []);
-
   const createTag = async () => {
     if (!newTagName.trim()) return;
-    await fetch("/api/tags", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: newTagName.trim() }),
-    });
-    setNewTagName("");
-    fetchTags();
+    setError(null);
+    try {
+      const res = await fetch("/api/tags", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newTagName.trim() }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to create tag");
+      }
+      setNewTagName("");
+      fetchTags();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create tag");
+    }
   };
 
   const deleteTag = async (id: string) => {
     if (!confirm("Delete this tag?")) return;
-    await fetch(`/api/tags?id=${id}`, { method: "DELETE" });
-    fetchTags();
+    setError(null);
+    try {
+      const res = await fetch(`/api/tags?id=${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error();
+      fetchTags();
+    } catch {
+      setError("Failed to delete tag");
+    }
   };
 
   return (
@@ -64,6 +74,13 @@ export default function TagsPage() {
               <Plus className="w-4 h-4" />
             </button>
           </div>
+
+          {error && (
+            <div className="flex items-center gap-2 p-4 mb-6 bg-red-50 text-red-700 rounded-xl border border-red-200">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span className="text-sm">{error}</span>
+            </div>
+          )}
 
           {loading ? (
             <div className="flex items-center justify-center py-20">

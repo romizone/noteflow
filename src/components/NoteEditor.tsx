@@ -78,12 +78,20 @@ export default function NoteEditor({
 }: NoteEditorProps) {
   // Use ref for onChange to avoid re-creating the editor when onChange changes
   const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
 
   const editor = useEditor({
+    // Tiptap can't render on the server; without this it throws under
+    // Next.js in development.
+    immediatelyRender: false,
     extensions: [
       StarterKit.configure({
         heading: { levels: [1, 2, 3] },
+        // Registered separately below with our own options
+        link: false,
+        underline: false,
       }),
       Placeholder.configure({ placeholder }),
       Underline,

@@ -1,42 +1,46 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
 import AuthGuard from "@/components/AuthGuard";
 import { Note } from "@/lib/types";
-import { Trash2, RotateCcw, AlertTriangle } from "lucide-react";
+import { useList } from "@/lib/use-list";
+import { Trash2, RotateCcw, AlertTriangle, AlertCircle } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 
 export default function TrashPage() {
-  const [notes, setNotes] = useState<Note[]>([]);
-  const [loading, setLoading] = useState(true);
-  const router = useRouter();
-
-  const fetchTrashed = async () => {
-    setLoading(true);
-    const res = await fetch("/api/notes?trashed=true");
-    setNotes(await res.json());
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    fetchTrashed();
-  }, []);
+  const {
+    items: notes,
+    loading,
+    error,
+    setError,
+    reload: fetchTrashed,
+  } = useList<Note>("/api/notes?trashed=true", "Failed to load trash");
 
   const restoreNote = async (id: string) => {
-    await fetch("/api/notes", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, isTrashed: false, trashedAt: null }),
-    });
-    fetchTrashed();
+    setError(null);
+    try {
+      const res = await fetch("/api/notes", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, isTrashed: false, trashedAt: null }),
+      });
+      if (!res.ok) throw new Error();
+      fetchTrashed();
+    } catch {
+      setError("Failed to restore note");
+    }
   };
 
   const permanentDelete = async (id: string) => {
     if (!confirm("Permanently delete this note? This cannot be undone."))
       return;
-    await fetch(`/api/notes?id=${id}`, { method: "DELETE" });
-    fetchTrashed();
+    setError(null);
+    try {
+      const res = await fetch(`/api/notes?id=${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error();
+      fetchTrashed();
+    } catch {
+      setError("Failed to delete note");
+    }
   };
 
   const emptyTrash = async () => {
@@ -46,10 +50,17 @@ export default function TrashPage() {
       )
     )
       return;
-    await Promise.all(
+    const results = await Promise.allSettled(
       notes.map((n) =>
-        fetch(`/api/notes?id=${n.id}`, { method: "DELETE" })
+        fetch(`/api/notes?id=${n.id}`, { method: "DELETE" }).then((res) => {
+          if (!res.ok) throw new Error();
+        })
       )
+    );
+    setError(
+      results.some((r) => r.status === "rejected")
+        ? "Some notes could not be deleted"
+        : null
     );
     fetchTrashed();
   };
@@ -73,6 +84,13 @@ export default function TrashPage() {
               </button>
             )}
           </div>
+
+          {error && (
+            <div className="flex items-center gap-2 p-4 mb-6 bg-red-50 text-red-700 rounded-xl border border-red-200">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span className="text-sm">{error}</span>
+            </div>
+          )}
 
           {loading ? (
             <div className="flex items-center justify-center py-20">
