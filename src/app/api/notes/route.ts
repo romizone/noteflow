@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { notes, noteTags, tags, notebooks } from "@/lib/schema";
 import { getCurrentUserId, unauthorized } from "@/lib/auth-helpers";
+import { badRequest, isUuid, isUuidArray, readJson } from "@/lib/validation";
 import { eq, and, desc, inArray } from "drizzle-orm";
 
 const MAX_TITLE_LENGTH = 500;
@@ -18,12 +19,32 @@ const ALLOWED_NOTE_FIELDS = new Set([
   "trashedAt",
 ]);
 
+const BOOLEAN_NOTE_FIELDS = ["isPinned", "isFavorite", "isTrashed"] as const;
+
 function pickAllowed(obj: Record<string, unknown>) {
   const result: Record<string, unknown> = {};
   for (const key of Object.keys(obj)) {
     if (ALLOWED_NOTE_FIELDS.has(key)) result[key] = obj[key];
   }
   return result;
+}
+
+/** Returns an error message for bad title/content/plainText, else null. */
+function validateText(fields: Record<string, unknown>): string | null {
+  const { title, content, plainText } = fields;
+  if (title !== undefined && title !== null) {
+    if (typeof title !== "string") return "Title must be a string";
+    if (title.length > MAX_TITLE_LENGTH) return "Title is too long";
+  }
+  if (content !== undefined && content !== null) {
+    if (typeof content !== "string") return "Content must be a string";
+    if (content.length > MAX_CONTENT_LENGTH) return "Content is too long";
+  }
+  if (plainText !== undefined && plainText !== null) {
+    if (typeof plainText !== "string") return "Plain text must be a string";
+    if (plainText.length > MAX_CONTENT_LENGTH) return "Content is too long";
+  }
+  return null;
 }
 
 async function validateNotebookOwnership(notebookId: string, userId: string) {
@@ -51,7 +72,10 @@ export async function GET(req: NextRequest) {
   const tagId = req.nextUrl.searchParams.get("tagId");
   const trashed = req.nextUrl.searchParams.get("trashed") === "true";
 
-  let conditions = [eq(notes.userId, userId)];
+  if (notebookId && !isUuid(notebookId)) return badRequest("Invalid notebook ID");
+  if (tagId && !isUuid(tagId)) return badRequest("Invalid tag ID");
+
+  const conditions = [eq(notes.userId, userId)];
 
   if (trashed) {
     conditions.push(eq(notes.isTrashed, true));
@@ -101,33 +125,29 @@ export async function POST(req: NextRequest) {
   const userId = await getCurrentUserId();
   if (!userId) return unauthorized();
 
-  const body = await req.json();
+  const body = await readJson(req);
+  if (!body) return badRequest("Invalid JSON body");
 
-  // Input validation
-  if (body.title && typeof body.title !== "string") {
-    return NextResponse.json({ error: "Title must be a string" }, { status: 400 });
-  }
-  if (body.title && body.title.length > MAX_TITLE_LENGTH) {
-    return NextResponse.json({ error: "Title is too long" }, { status: 400 });
-  }
-  if (body.content && typeof body.content !== "string") {
-    return NextResponse.json({ error: "Content must be a string" }, { status: 400 });
-  }
-  if (body.content && body.content.length > MAX_CONTENT_LENGTH) {
-    return NextResponse.json({ error: "Content is too long" }, { status: 400 });
-  }
+  const textError = validateText(body);
+  if (textError) return badRequest(textError);
 
   // Validate notebookId ownership
   if (body.notebookId) {
-    if (!(await validateNotebookOwnership(body.notebookId, userId))) {
-      return NextResponse.json({ error: "Invalid notebook" }, { status: 400 });
+    if (
+      !isUuid(body.notebookId) ||
+      !(await validateNotebookOwnership(body.notebookId, userId))
+    ) {
+      return badRequest("Invalid notebook");
     }
   }
 
-  // Validate tagIds ownership
-  if (body.tagIds?.length) {
-    if (!(await validateTagOwnership(body.tagIds, userId))) {
-      return NextResponse.json({ error: "Invalid tag IDs" }, { status: 400 });
+  // Validate tagIds shape and ownership
+  let tagIds: string[] = [];
+  if (body.tagIds !== undefined && body.tagIds !== null) {
+    if (!isUuidArray(body.tagIds)) return badRequest("Invalid tag IDs");
+    tagIds = [...new Set<string>(body.tagIds)];
+    if (!(await validateTagOwnership(tagIds, userId))) {
+      return badRequest("Invalid tag IDs");
     }
   }
 
@@ -142,9 +162,9 @@ export async function POST(req: NextRequest) {
     })
     .returning();
 
-  if (body.tagIds?.length) {
+  if (tagIds.length) {
     await db.insert(noteTags).values(
-      body.tagIds.map((tagId: string) => ({
+      tagIds.map((tagId) => ({
         noteId: note.id,
         tagId,
       }))
@@ -158,43 +178,58 @@ export async function PATCH(req: NextRequest) {
   const userId = await getCurrentUserId();
   if (!userId) return unauthorized();
 
-  const body = await req.json();
-  const { id, tagIds, ...rawUpdates } = body;
+  const body = await readJson(req);
+  if (!body) return badRequest("Invalid JSON body");
 
-  if (!id) {
-    return NextResponse.json({ error: "Note ID required" }, { status: 400 });
+  const { id, tagIds: rawTagIds, ...rawUpdates } = body;
+
+  if (!id) return badRequest("Note ID required");
+  if (!isUuid(id)) {
+    return NextResponse.json({ error: "Note not found" }, { status: 404 });
   }
 
   // Allow-list: only permit known safe fields
   const updates = pickAllowed(rawUpdates);
 
   // Validate field types
-  if (updates.title !== undefined && typeof updates.title !== "string") {
-    return NextResponse.json({ error: "Title must be a string" }, { status: 400 });
-  }
-  if (updates.title && (updates.title as string).length > MAX_TITLE_LENGTH) {
-    return NextResponse.json({ error: "Title is too long" }, { status: 400 });
-  }
-  if (updates.content !== undefined && typeof updates.content !== "string") {
-    return NextResponse.json({ error: "Content must be a string" }, { status: 400 });
-  }
-  if (updates.content && (updates.content as string).length > MAX_CONTENT_LENGTH) {
-    return NextResponse.json({ error: "Content is too long" }, { status: 400 });
+  const textError = validateText(updates);
+  if (textError) return badRequest(textError);
+  if (updates.title === null) return badRequest("Title must be a string");
+
+  for (const field of BOOLEAN_NOTE_FIELDS) {
+    if (updates[field] !== undefined && typeof updates[field] !== "boolean") {
+      return badRequest(`${field} must be a boolean`);
+    }
   }
 
   // Convert date strings to Date objects for Drizzle
-  if (updates.trashedAt && typeof updates.trashedAt === "string") {
-    updates.trashedAt = new Date(updates.trashedAt);
+  if (updates.trashedAt !== undefined && updates.trashedAt !== null) {
+    const parsed =
+      typeof updates.trashedAt === "string"
+        ? new Date(updates.trashedAt)
+        : null;
+    if (!parsed || isNaN(parsed.getTime())) {
+      return badRequest("Invalid date");
+    }
+    updates.trashedAt = parsed;
   }
   updates.updatedAt = new Date();
 
   // Validate notebookId ownership if being changed (allow null to remove from notebook)
   if (updates.notebookId !== undefined && updates.notebookId !== null) {
-    if (typeof updates.notebookId !== "string") {
-      return NextResponse.json({ error: "Invalid notebook ID" }, { status: 400 });
-    }
+    if (!isUuid(updates.notebookId)) return badRequest("Invalid notebook ID");
     if (!(await validateNotebookOwnership(updates.notebookId, userId))) {
-      return NextResponse.json({ error: "Invalid notebook" }, { status: 400 });
+      return badRequest("Invalid notebook");
+    }
+  }
+
+  // Validate tagIds before touching the note, so a bad list changes nothing.
+  let tagIds: string[] | undefined;
+  if (rawTagIds !== undefined) {
+    if (!isUuidArray(rawTagIds)) return badRequest("Invalid tag IDs");
+    tagIds = [...new Set<string>(rawTagIds)];
+    if (!(await validateTagOwnership(tagIds, userId))) {
+      return badRequest("Invalid tag IDs");
     }
   }
 
@@ -209,15 +244,11 @@ export async function PATCH(req: NextRequest) {
   }
 
   if (tagIds !== undefined) {
-    // Validate tagIds ownership
-    if (tagIds.length && !(await validateTagOwnership(tagIds, userId))) {
-      return NextResponse.json({ error: "Invalid tag IDs" }, { status: 400 });
-    }
     await db.delete(noteTags).where(eq(noteTags.noteId, id));
     if (tagIds.length) {
-      await db.insert(noteTags).values(
-        tagIds.map((tagId: string) => ({ noteId: id, tagId }))
-      );
+      await db
+        .insert(noteTags)
+        .values(tagIds.map((tagId) => ({ noteId: id, tagId })));
     }
   }
 
@@ -229,8 +260,9 @@ export async function DELETE(req: NextRequest) {
   if (!userId) return unauthorized();
 
   const id = req.nextUrl.searchParams.get("id");
-  if (!id) {
-    return NextResponse.json({ error: "Note ID required" }, { status: 400 });
+  if (!id) return badRequest("Note ID required");
+  if (!isUuid(id)) {
+    return NextResponse.json({ error: "Note not found" }, { status: 404 });
   }
 
   const [deleted] = await db

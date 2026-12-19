@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { scratchPad } from "@/lib/schema";
 import { getCurrentUserId, unauthorized } from "@/lib/auth-helpers";
+import { badRequest, readJson } from "@/lib/validation";
 import { eq } from "drizzle-orm";
 
 export async function GET() {
@@ -22,33 +23,25 @@ export async function PUT(req: NextRequest) {
   const userId = await getCurrentUserId();
   if (!userId) return unauthorized();
 
-  const body = await req.json();
+  const body = await readJson(req);
+  if (!body) return badRequest("Invalid JSON body");
 
-  if (body.content !== undefined && typeof body.content !== "string") {
-    return NextResponse.json({ error: "Content must be a string" }, { status: 400 });
+  if (typeof body.content !== "string") {
+    return badRequest("Content must be a string");
   }
-  if (body.content && body.content.length > MAX_SCRATCH_PAD_LENGTH) {
-    return NextResponse.json({ error: "Content is too long" }, { status: 400 });
+  if (body.content.length > MAX_SCRATCH_PAD_LENGTH) {
+    return badRequest("Content is too long");
   }
 
-  const [existing] = await db
-    .select()
-    .from(scratchPad)
-    .where(eq(scratchPad.userId, userId));
-
-  let pad;
-  if (existing) {
-    [pad] = await db
-      .update(scratchPad)
-      .set({ content: body.content, updatedAt: new Date() })
-      .where(eq(scratchPad.userId, userId))
-      .returning();
-  } else {
-    [pad] = await db
-      .insert(scratchPad)
-      .values({ userId, content: body.content })
-      .returning();
-  }
+  // Single upsert on the unique user_id, so two first-time saves can't collide.
+  const [pad] = await db
+    .insert(scratchPad)
+    .values({ userId, content: body.content })
+    .onConflictDoUpdate({
+      target: scratchPad.userId,
+      set: { content: body.content, updatedAt: new Date() },
+    })
+    .returning();
 
   return NextResponse.json(pad);
 }

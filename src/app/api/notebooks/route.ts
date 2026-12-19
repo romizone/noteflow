@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { notebooks, notes } from "@/lib/schema";
 import { getCurrentUserId, unauthorized } from "@/lib/auth-helpers";
+import { badRequest, isUuid, readJson } from "@/lib/validation";
 import { eq, and, count } from "drizzle-orm";
 
 const MAX_NAME_LENGTH = 200;
@@ -47,9 +48,10 @@ export async function POST(req: NextRequest) {
   const userId = await getCurrentUserId();
   if (!userId) return unauthorized();
 
-  const body = await req.json();
+  const body = await readJson(req);
+  if (!body) return badRequest("Invalid JSON body");
 
-  if (!body.name?.trim()) {
+  if (typeof body.name !== "string" || !body.name.trim()) {
     return NextResponse.json({ error: "Name is required" }, { status: 400 });
   }
 
@@ -57,7 +59,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Name is too long" }, { status: 400 });
   }
 
-  const color = body.color && HEX_COLOR_RE.test(body.color) ? body.color : "#4CAF50";
+  const color =
+    typeof body.color === "string" && HEX_COLOR_RE.test(body.color)
+      ? body.color
+      : "#4CAF50";
 
   const [notebook] = await db
     .insert(notebooks)
@@ -75,11 +80,16 @@ export async function PATCH(req: NextRequest) {
   const userId = await getCurrentUserId();
   if (!userId) return unauthorized();
 
-  const body = await req.json();
+  const body = await readJson(req);
+  if (!body) return badRequest("Invalid JSON body");
+
   const { id, ...rawUpdates } = body;
 
   if (!id) {
     return NextResponse.json({ error: "Notebook ID required" }, { status: 400 });
+  }
+  if (!isUuid(id)) {
+    return NextResponse.json({ error: "Notebook not found" }, { status: 404 });
   }
 
   const updates = pickAllowed(rawUpdates);
@@ -98,6 +108,10 @@ export async function PATCH(req: NextRequest) {
     if (typeof updates.color !== "string" || !HEX_COLOR_RE.test(updates.color)) {
       return NextResponse.json({ error: "Invalid color format" }, { status: 400 });
     }
+  }
+
+  if (updates.isDefault !== undefined && typeof updates.isDefault !== "boolean") {
+    return badRequest("isDefault must be a boolean");
   }
 
   updates.updatedAt = new Date();
@@ -125,6 +139,9 @@ export async function DELETE(req: NextRequest) {
       { error: "Notebook ID required" },
       { status: 400 }
     );
+  }
+  if (!isUuid(id)) {
+    return NextResponse.json({ error: "Notebook not found" }, { status: 404 });
   }
 
   const [deleted] = await db

@@ -2,13 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { notes } from "@/lib/schema";
 import { getCurrentUserId, unauthorized } from "@/lib/auth-helpers";
+import { escapeLikePattern } from "@/lib/validation";
 import { eq, and, or, ilike, desc } from "drizzle-orm";
 
 const MAX_QUERY_LENGTH = 200;
-
-function escapeLikePattern(str: string): string {
-  return str.replace(/[%_\\]/g, (ch) => `\\${ch}`);
-}
 
 export async function GET(req: NextRequest) {
   const userId = await getCurrentUserId();
